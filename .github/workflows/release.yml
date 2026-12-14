@@ -37,7 +37,7 @@ jobs:
           fi
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.27.x'
+          go-version: '1.27.5'
       - name: cross-compile
         run: make build cross VERSION="${TAG#v}"
       - uses: actions/upload-artifact@v7.0.2
