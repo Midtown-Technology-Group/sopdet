@@ -1,6 +1,6 @@
 module github.com/Midtown-Technology-Group/sopdet
 
-go 1.27.1
+go 1.27.5
 
 require (
 	github.com/coder/websocket v1.8.16
