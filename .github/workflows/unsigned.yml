@@ -84,6 +84,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # main can advance while this job queues or builds.
+          tip="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          if [[ "$SOURCE_SHA" != "$tip" ]]; then
+            echo "::notice::$SOURCE_SHA was superseded by $tip; nothing published"
+            exit 0
+          fi
+
           TAG=unsigned-latest
           NOTES="Rolling **unsigned** builds from \`main\` (commit ${SOURCE_SHA::7}, ${VERSION}).
 
@@ -97,6 +104,7 @@ jobs:
           else
             gh release create "$TAG" dist/public/* \
               --repo "$GITHUB_REPOSITORY" \
+              --target "$SOURCE_SHA" \
               --title "Sopdet — unsigned (rolling)" \
               --notes "$NOTES" \
               --latest
