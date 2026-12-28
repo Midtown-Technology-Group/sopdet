@@ -205,7 +205,7 @@ shared across implementations — run the first Go scan as a fresh baseline.
 
 ### Download (unsigned)
 
-Every push to `main` republishes the public tier to the rolling
+Each `main` commit that passes CI republishes the public tier to the rolling
 [`unsigned-latest`](https://github.com/Midtown-Technology-Group/sopdet/releases/tag/unsigned-latest)
 release, so these URLs are stable:
 
