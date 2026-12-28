@@ -5,6 +5,12 @@ Keep a Changelog, and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- The rolling `unsigned-latest` release is published only after the `ci` workflow
+  succeeds for the current tip of `main`. It previously published on every push,
+  including commits whose CI run failed. Manual runs have the same requirement.
+
 ### Development
 
 - The secret gate supports reviewed false positives. A blocking finding now
