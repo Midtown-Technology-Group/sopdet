@@ -94,6 +94,20 @@ jobs:
           name: equivalence-envelopes
           path: ${{ runner.temp }}/sopdet-equiv/*.json
 
+  # Exercise the privileged deployment boundary on a disposable Windows VM.
+  # The test runs the installer as SYSTEM and validates hostile-path rejection,
+  # ownership/DACL readback, staging, hashing, and successful execution.
+  installer-hardening:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+      - name: installer hardening (SYSTEM)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-deploy-sopdet-windows.ps1
+
   # Real macOS execution: build native and validate a collected envelope.
   macos:
     runs-on: macos-latest
