@@ -5,6 +5,16 @@ Keep a Changelog, and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+### Security
+
+- The Windows deployment wrapper rejects reparse-point or untrusted install
+  directories, replaces inherited permissions with a SYSTEM/Administrators-only
+  DACL, refuses existing contents that SYSTEM or Administrators do not own,
+  downloads to a randomized staging path, and verifies the installed file again
+  before privileged execution.
+  An existing directory holding files owned by an individual account must be
+  reviewed and cleaned up first (GHSA-8cc2-7cx4-48h6).
+
 ### Fixed
 
 - The rolling `unsigned-latest` release is published only after the `ci` workflow

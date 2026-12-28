@@ -247,7 +247,11 @@ Inject secrets through `SOPDET_API_KEY`, `SOPDET_ENROLLMENT_TOKEN`, and
 through to the collector without command-line arguments. Point at another build
 with `-Url` and supply its `-ExpectedSha256` pin. The pin is mandatory because a
 manifest downloaded from the same release channel cannot authenticate the
-publisher.
+publisher. Run the wrapper as SYSTEM: it rejects relative, remote, reparse-point,
+or non-privileged-owned install directories and applies a protected DACL that
+allows changes only by SYSTEM and Administrators before downloading. The binary
+is staged under a randomized name and the installed path is hashed again before
+execution.
 
 ```sh
 make sign-public      # Windows signing host -> dist/signed-public
