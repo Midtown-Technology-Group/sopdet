@@ -5,6 +5,8 @@ Keep a Changelog, and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-31
+
 ### Security
 
 - The Windows deployment wrapper rejects reparse-point or untrusted install
@@ -30,9 +32,6 @@ Keep a Changelog, and this project adheres to Semantic Versioning.
   covers a `Generic Password` match on collector code in the initial commit.
   That match made every new tag or branch push fail its full-history scan,
   which blocked the `v0.3.0` release tag.
-
-### Development
-
 - The secret gate now scans annotated tags before they are pushed, instead of
   refusing them. It scans the complete text of every tag object in the chain
   (headers, message and signature) alongside the commit history, so a signed,
