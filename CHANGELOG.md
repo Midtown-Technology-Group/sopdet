@@ -5,6 +5,8 @@ Keep a Changelog, and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-31
+
 ### Security
 
 - The Windows deployment wrapper rejects reparse-point or untrusted install
