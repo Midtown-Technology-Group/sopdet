@@ -200,7 +200,8 @@ budgeting with `summarized`/`omitted`.
 When the byte budget trims an entity in a Go delta, `count` still includes
 the omitted rows. Sopdet defers removals for that entity until it sees a
 complete collection. After confirmed delivery it remembers the changes sent
-and keeps the last confirmed fingerprints for unseen keys. Complete entities
+and keeps the last confirmed fingerprints for unseen keys. A delta that
+leaves out an entire entity also preserves its baseline. Complete entities
 in the same delta still report removals normally.
 
 **Fingerprint parity:** Go uses `sha256-canonical-json/v1` and is *not*

@@ -143,8 +143,8 @@ func BuildDelta(entities map[string]*schema.EntityCollection, prev map[string]ma
 	return out
 }
 
-// RetainOmitted completes the checkpoint for a confirmed budgeted delta.
-// The receiver keeps unseen keys, but applies every change it was sent.
+// RetainOmitted completes the checkpoint for a confirmed delta. The receiver
+// keeps unreported entities and unseen keys within summarized collections.
 func (s *State) RetainOmitted(prev *State, entities map[string]*schema.EntityCollection) {
 	for name, old := range prev.BaselineFor(s.Target) {
 		if coll := entities[name]; coll != nil && !coll.Summarized {

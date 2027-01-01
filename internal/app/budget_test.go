@@ -128,3 +128,38 @@ func TestBudgetedDeltaConverges(t *testing.T) {
 		t.Errorf("lost the baseline for an unreported entity: %+v", os)
 	}
 }
+
+func TestBudgetedDeltaSurvivesUnreportedEntity(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Defaults()
+	cfg.Delta = true
+	cfg.OutputPath = filepath.Join(dir, "out.json")
+	cfg.StatePath = filepath.Join(dir, "state.json")
+	scan := func(id int, budget int64, name string, rows ...schema.Record) *schema.Envelope {
+		t.Helper()
+		cfg.MaxPayloadBytes = budget
+		env := syntheticEnvelope(id)
+		res, err := deliver(cfg, nil, env, map[string]*schema.EntityCollection{
+			name: schema.BuildEntity(rows, env.CalendarTime),
+		})
+		if err != nil || !res.Delivered {
+			t.Fatalf("scan %d: %+v, %v", id, res, err)
+		}
+		return res.Envelope
+	}
+
+	keep := schema.Record{"key": "keep"}
+	gone := schema.Record{"key": "gone"}
+	scan(1, 0, "software", keep, gone)
+	trimmed := scan(2, 1, "software", keep, gone)
+	if !trimmed.Entities["software"].(*schema.EntityDelta).Summarized {
+		t.Fatal("expected a trimmed software delta")
+	}
+	// An untrimmed scan without software says nothing about its membership.
+	scan(3, 0, "os", schema.Record{"key": "os"})
+	full := scan(4, 0, "software", keep)
+	sw := full.Entities["software"].(*schema.EntityDelta)
+	if sw.Unchanged != 1 || len(sw.Removed) != 1 || sw.Removed[0].Key != "gone" {
+		t.Fatalf("complete software after gap: %+v", sw)
+	}
+}
