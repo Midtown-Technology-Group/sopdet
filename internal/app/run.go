@@ -212,8 +212,11 @@ func deliver(cfg config.Config, rep *progress.Reporter, env *schema.Envelope, en
 		},
 	})
 
-	if res.Delivered && !summarized {
+	if res.Delivered && (!summarized || env.Action == schema.ActionDelta) {
 		snap := state.Snapshot(env.ScanID, env.CalendarTime, env.Agent.Version, schema.FingerprintAlgo, target, entities)
+		if summarized {
+			snap.RetainOmitted(st, entities)
+		}
 		if err := state.Save(statePath, snap); err != nil {
 			return res, err
 		}

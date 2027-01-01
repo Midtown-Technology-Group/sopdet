@@ -3,6 +3,7 @@ package state
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 
@@ -112,10 +113,12 @@ func BuildDelta(entities map[string]*schema.EntityCollection, prev map[string]ma
 			byKey[key] = rec
 		}
 		d := &schema.EntityDelta{
-			Count:   len(cur),
-			Added:   []schema.Record{},
-			Changed: []schema.Record{},
-			Removed: []schema.RemovedStub{},
+			Count:      coll.Count,
+			Summarized: coll.Summarized,
+			Omitted:    coll.Omitted,
+			Added:      []schema.Record{},
+			Changed:    []schema.Record{},
+			Removed:    []schema.RemovedStub{},
 		}
 		for key, fp := range cur {
 			if _, ok := old[key]; !ok {
@@ -126,14 +129,32 @@ func BuildDelta(entities map[string]*schema.EntityCollection, prev map[string]ma
 				d.Unchanged++
 			}
 		}
+		out[name] = d
+		// Only a complete collection can prove a previous key disappeared.
+		if coll.Summarized {
+			continue
+		}
 		for key, fp := range old {
 			if _, ok := cur[key]; !ok {
 				d.Removed = append(d.Removed, schema.RemovedStub{Key: key, PreviousFingerprint: fp})
 			}
 		}
-		out[name] = d
 	}
 	return out
+}
+
+// RetainOmitted completes the checkpoint for a confirmed budgeted delta.
+// The receiver keeps unseen keys, but applies every change it was sent.
+func (s *State) RetainOmitted(prev *State, entities map[string]*schema.EntityCollection) {
+	for name, old := range prev.BaselineFor(s.Target) {
+		if coll := entities[name]; coll != nil && !coll.Summarized {
+			continue
+		}
+		merged := make(map[string]string, len(old))
+		maps.Copy(merged, old)
+		maps.Copy(merged, s.Entities[name])
+		s.Entities[name] = merged
+	}
 }
 
 // Snapshot produces a State from built collections.
