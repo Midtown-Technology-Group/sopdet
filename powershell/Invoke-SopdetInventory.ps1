@@ -196,8 +196,15 @@ function Resolve-StatePath([string]$Explicit) {
     return (Join-Path (Join-Path $env:LOCALAPPDATA 'Sopdet') 'state.json')
 }
 
-function Read-JsonFile([string]$Path) {
-    try { if (Test-Path $Path) { return (Get-Content $Path -Raw | ConvertFrom-Json) } } catch { Write-Verbose "ignored: $_" }
+function Read-JsonFile([string]$Path, [bool]$BeforeReplay) {
+    try {
+        if (Test-Path -LiteralPath $Path -ErrorAction Stop) {
+            return (Get-Content -LiteralPath $Path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop)
+        }
+    } catch {
+        if ($BeforeReplay) { throw 'Cannot read delta state before replay.' }
+        Write-Verbose "ignored: $_"
+    }
     return $null
 }
 
@@ -404,26 +411,35 @@ function Get-SpoolScope([string]$Url, [string]$ApiKey) {
     }
 }
 
+function Get-SpoolFile([string]$Directory) {
+    if (Test-Path -LiteralPath $Directory) {
+        Get-ChildItem -LiteralPath $Directory -Filter '*.json' -ErrorAction Stop |
+            Where-Object { -not $_.PSIsContainer } | Sort-Object Name
+    }
+}
+
 function Send-Ingest($Header, $Entities, [string]$Url, [string]$ApiKey, [bool]$UseCompress, [int]$ChunkBytes, [int]$MaxRetries, [string]$Proxy, [string]$SpoolDir, [string]$ScanId) {
     Assert-IngestEndpoint $Url
     $SpoolDir = Join-Path $SpoolDir (Get-SpoolScope $Url $ApiKey)
     $delivered = $true
     $unconfirmed = New-Object System.Collections.Generic.List[string]
-    if (Test-Path $SpoolDir) {
-        foreach ($f in (Get-ChildItem $SpoolDir -Filter '*.json' -ErrorAction SilentlyContinue | Sort-Object Name)) {
-            $answered = $false
-            $reason = $null
-            for ($a = 1; $a -le $MaxRetries; $a++) {
-                try { $reason = Get-IngestUnconfirmedReason (Invoke-IngestPost $Url $ApiKey (Get-Content $f.FullName -Raw) $Proxy); $answered = $true; break }
-                catch { Start-Sleep -Milliseconds ([int]([math]::Pow(2, $a) * 500 + (Get-Random -Maximum 500))) }
-            }
-            # An answered replay is never replayed again: an unconfirmed scan
-            # never advanced the delta baseline, so later scans resend it.
-            if ($answered) { Remove-Item $f.FullName -Force -ErrorAction SilentlyContinue } else { $delivered = $false }
-            if ($answered -and $reason) {
-                $delivered = $false
-                $unconfirmed.Add("spooled $($f.Name): $reason")
-            }
+    $files = @(Get-SpoolFile $SpoolDir)
+    if ($files.Count -gt 0 -and $Header.action -eq 'delta') {
+        throw 'Cannot send a prepared delta with pending inventory.'
+    }
+    foreach ($f in $files) {
+        $answered = $false
+        $reason = $null
+        for ($a = 1; $a -le $MaxRetries; $a++) {
+            try { $reason = Get-IngestUnconfirmedReason (Invoke-IngestPost $Url $ApiKey (Get-Content -LiteralPath $f.FullName -Raw) $Proxy); $answered = $true; break }
+            catch { Start-Sleep -Milliseconds ([int]([math]::Pow(2, $a) * 500 + (Get-Random -Maximum 500))) }
+        }
+        # An answered replay is never replayed again: an unconfirmed scan
+        # never advanced the delta baseline, so later scans resend it.
+        if ($answered) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop } else { $delivered = $false }
+        if ($answered -and $reason) {
+            $delivered = $false
+            $unconfirmed.Add("spooled $($f.Name): $reason")
         }
     }
     $groups = New-Object System.Collections.Generic.List[object]
@@ -486,7 +502,8 @@ function Send-Ingest($Header, $Entities, [string]$Url, [string]$ApiKey, [bool]$U
             $script:Truncated.Add("chunk $i spooled")
         }
     }
-    $pending = @(Get-ChildItem $SpoolDir -Filter '*.json' -ErrorAction SilentlyContinue).Count
+    $pending = @(Get-SpoolFile $SpoolDir).Count
+    if ($pending -gt 0) { $delivered = $false }
     return [ordered]@{ delivered = $delivered; chunks = $count; spooled = $pending; unconfirmed = @($unconfirmed) }
 }
 
@@ -2043,20 +2060,35 @@ $decorators = [ordered]@{
     is_elevated    = $Elevated
 }
 
+$agentInfo = [ordered]@{
+    name         = $AgentName
+    version      = $AgentVersion
+    os           = 'windows'
+    arch         = $env:PROCESSOR_ARCHITECTURE
+    elevated     = $Elevated
+    powershell   = $PSVersionTable.PSVersion.ToString()
+    profile      = $CollectionProfile
+    user         = "$env:USERDOMAIN\$env:USERNAME"
+}
+
 $script:Summarized = $false
 $action = 'snapshot'
 $baseScanId = $null
 $statePath = Resolve-StatePath $StatePath
 $posting = [bool]$Endpoint -and -not $DryRun
 $deliveryTarget = 'local'
-if ($posting) { $deliveryTarget = Get-SpoolScope $Endpoint $ApiKey }
+$pendingReplay = $false
+if ($posting) {
+    $deliveryTarget = Get-SpoolScope $Endpoint $ApiKey
+    $spoolDir = Join-Path $env:LOCALAPPDATA 'Sopdet\spool'
+    $pendingReplay = @(Get-SpoolFile (Join-Path $spoolDir $deliveryTarget)).Count -gt 0
+}
 $prevState = $null
-if ($Delta -or $posting) { $prevState = Read-JsonFile $statePath }
-# Posting under another identity can change what the receiver holds, for
-# example by replaying chunks spooled under this one, so the old baseline no
-# longer describes it. It is removed before anything is sent.
-$staleBaseline = $posting -and $null -ne $prevState -and -not (Test-BaselineTarget $prevState $deliveryTarget)
-if ($Delta) {
+if ($Delta -or $posting) { $prevState = Read-JsonFile $statePath $pendingReplay }
+# A replay can change a record that reverted to its baseline value. Retire
+# the old baseline before replay, even if the target is still the same.
+$staleBaseline = $posting -and $null -ne $prevState -and ($pendingReplay -or -not (Test-BaselineTarget $prevState $deliveryTarget))
+if ($Delta -and -not $staleBaseline) {
     $prevMaps = @{}
     if (Test-BaselineTarget $prevState $deliveryTarget) { $prevMaps = Convert-StateToMap $prevState }
     if ($prevMaps.Count -gt 0) {
@@ -2083,16 +2115,7 @@ $envelope = [ordered]@{
     unix_time       = [long][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     received_at     = $null
     decorators      = $decorators
-    agent           = [ordered]@{
-        name         = $AgentName
-        version      = $AgentVersion
-        os           = 'windows'
-        arch         = $env:PROCESSOR_ARCHITECTURE
-        elevated     = $Elevated
-        powershell   = $PSVersionTable.PSVersion.ToString()
-        profile      = $CollectionProfile
-        user         = "$env:USERDOMAIN\$env:USERNAME"
-    }
+    agent           = $agentInfo
     truncated       = @($script:Truncated)
     entity_errors   = $script:EntityErrors
     entities        = $script:OutEntities
@@ -2126,7 +2149,6 @@ if (-not $posting) {
     if ($Compress -or $Compact) { Write-Output $jsonWire } else { Write-Output $jsonPretty }
     $delivered = $true
 } else {
-    $spoolDir = Join-Path $env:LOCALAPPDATA 'Sopdet\spool'
     if ($staleBaseline) { Remove-Item -LiteralPath $statePath -Force -ErrorAction Stop }
     $ingestResult = Send-Ingest $header $script:OutEntities $Endpoint $ApiKey $Compress.IsPresent $ChunkBytes $MaxRetries $Proxy $spoolDir $envelope.scan_id
     $delivered = [bool]$ingestResult.delivered

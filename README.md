@@ -63,9 +63,8 @@ binary is loaded automatically.
 
 A chunk counts as delivered only when the endpoint response reports workflow
 `status: "Success"`, so configure the ingest workflow for **sync** execution.
-Any other answer, such as `Failed`, `Timeout` or an async `Pending`, leaves the
-delta baseline unchanged so the next scan resends. The run then exits with
-code 3.
+Any other answer, such as `Failed`, `Timeout` or an async `Pending`, prevents
+the delta baseline from advancing. The run then exits with code 3.
 
 | Flag | Meaning |
 |---|---|
@@ -187,6 +186,12 @@ One envelope per scan. Every entity record carries a stable `key`, a content
 A delta baseline belongs to the endpoint and ingest key it was delivered with,
 exactly as configured. A changed endpoint or key, a dry run, or a state file
 from an earlier version makes the next delivery a full snapshot.
+
+If the target has queued chunks, Sopdet discards the old baseline before
+replaying them and sends the current scan as a snapshot. This corrects
+changes that reverted during an outage. If the snapshot fails, the next
+run still sends a snapshot. Run scans sequentially using the same state
+path for the device.
 
 Modes: `action=snapshot` (full), `action=delta` (added/changed/removed after a
 baseline), per-entity transport chunks (`chunk`), and `-MaxPayloadBytes` size

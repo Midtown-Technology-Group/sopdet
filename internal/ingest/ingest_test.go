@@ -375,3 +375,30 @@ func TestScopeIsExactAndNamesTheSpool(t *testing.T) {
 		}
 	}
 }
+
+func TestSendRefusesDeltaWhenReplayAppearsAfterPlanning(t *testing.T) {
+	srv, _, calls := recorder(t, 1, http.StatusOK)
+	env := testEnvelope()
+	opts := Options{Endpoint: srv.URL, ScanID: env.ScanID, SpoolDir: t.TempDir(), MaxRetries: 1}
+	if pending, err := HasPending(opts.SpoolDir, opts.Endpoint, ""); err != nil || pending {
+		t.Fatalf("initial spool: pending=%t err=%v", pending, err)
+	}
+	if res, err := Send(env, opts); err != nil || res.Spooled != 1 {
+		t.Fatalf("queue a scan: %+v, %v", res, err)
+	}
+	if pending, err := HasPending(opts.SpoolDir, opts.Endpoint+"/other", ""); err != nil || pending {
+		t.Fatalf("another target saw the queue: pending=%t err=%v", pending, err)
+	}
+	oldID := env.ScanID
+	env.ScanID = "44444444-4444-4444-8444-444444444444"
+	opts.ScanID = env.ScanID
+	env.BaseScanID = &oldID
+	env.Action = schema.ActionDelta
+	env.Entities = map[string]any{}
+	if res, err := Send(env, opts); err == nil || res.Delivered || *calls != 1 {
+		t.Fatalf("sent a delta across a replay: %+v, %v, calls=%d", res, err, *calls)
+	}
+	if pending, err := HasPending(opts.SpoolDir, opts.Endpoint, ""); err != nil || !pending {
+		t.Fatalf("queue not retained: pending=%t err=%v", pending, err)
+	}
+}
