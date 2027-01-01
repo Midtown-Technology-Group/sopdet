@@ -1,6 +1,7 @@
 package state
 
 import (
+	"maps"
 	"path/filepath"
 	"testing"
 
@@ -39,6 +40,46 @@ func TestBuildDelta(t *testing.T) {
 	}
 	if d.Count != 2 || d.Unchanged != 0 {
 		t.Fatalf("count=%d unchanged=%d", d.Count, d.Unchanged)
+	}
+}
+
+func TestDeltaRetainsUnseenKeysOnlyForTheConfirmedTarget(t *testing.T) {
+	prev := &State{Target: LocalTarget, Entities: map[string]map[string]string{
+		"software": {"visible": "old", "hidden": "prior"},
+		"services": {"removed": "prior"},
+		"os":       {"unreported": "prior"},
+	}}
+	current := map[string]*schema.EntityCollection{
+		"software": {
+			Count: 2, Summarized: true, Omitted: 1,
+			Records: []schema.Record{{"key": "visible", "fingerprint": "new"}},
+		},
+		"services": schema.BuildEntity(nil, ts),
+	}
+	delta := BuildDelta(current, prev.AsMaps())
+	sw := delta["software"]
+	if !sw.Summarized || sw.Count != 2 || sw.Omitted != 1 || len(sw.Changed) != 1 || len(sw.Removed) != 0 {
+		t.Fatalf("trimmed collection: %+v", sw)
+	}
+	if removed := delta["services"].Removed; len(removed) != 1 || removed[0].Key != "removed" {
+		t.Fatalf("complete empty collection: %+v", removed)
+	}
+
+	next := Snapshot("scan-2", ts, "test", schema.FingerprintAlgo, LocalTarget, current)
+	next.RetainOmitted(prev, current)
+	if !maps.Equal(next.Entities["software"], map[string]string{"visible": "new", "hidden": "prior"}) ||
+		len(next.Entities["services"]) != 0 || next.Entities["os"]["unreported"] != "prior" {
+		t.Fatalf("wrong checkpoint: %v", next.Entities)
+	}
+	delete(next.Entities["os"], "unreported")
+	if prev.Entities["os"]["unreported"] != "prior" || prev.Entities["software"]["visible"] != "old" {
+		t.Fatal("updating the checkpoint changed the previous baseline")
+	}
+
+	other := Snapshot("scan-2", ts, "test", schema.FingerprintAlgo, "other", current)
+	other.RetainOmitted(prev, current)
+	if len(other.Entities["software"]) != 1 || other.Entities["os"] != nil {
+		t.Fatal("retained fingerprints from a different delivery target")
 	}
 }
 

@@ -7,6 +7,10 @@ Keep a Changelog, and this project adheres to Semantic Versioning.
 
 ### Fixed
 
+- Go inventory deltas no longer report records omitted by the byte budget as
+  removed. They preserve the total count and omission details, and the next
+  delta accounts for changes confirmed during a trimmed scan. A delta that
+  leaves out an entity also retains its last confirmed fingerprints.
 - The Go agent and PowerShell package now follow queued inventory with a
   current snapshot even when the endpoint and key are unchanged. Previously,
   a change that reverted during an outage could replay and remain on the

@@ -15,6 +15,19 @@ import (
 	"github.com/Midtown-Technology-Group/sopdet/internal/state"
 )
 
+func syntheticEnvelope(id int) *schema.Envelope {
+	return &schema.Envelope{
+		SchemaVersion:  2,
+		ScanID:         fmt.Sprintf("00000000-0000-4000-8000-%012d", id),
+		CalendarTime:   "2026-01-01T00:00:00Z",
+		UnixTime:       1767225600,
+		Agent:          schema.Agent{Name: "sopdet", Version: "test", OS: "linux", Profile: "full"},
+		HostIdentifier: schema.HostIdentifier{DeviceID: "synthetic", DeviceIDSource: "instance"},
+		EntityErrors:   map[string]schema.EntityError{},
+		Decorators:     map[string]any{},
+	}
+}
+
 // A -> B (spooled) -> A is not an unchanged scan: draining the spool puts B
 // on the receiver, even though the last locally confirmed baseline is A.
 func TestSameTargetReplayRepairsRevertedChange(t *testing.T) {
@@ -67,19 +80,9 @@ func TestSameTargetReplayRepairsRevertedChange(t *testing.T) {
 			cfg.StatePath = filepath.Join(dir, "state.json")
 			scan := func(id int, v string) Result {
 				t.Helper()
-				const ts = "2026-01-01T00:00:00Z"
-				env := &schema.Envelope{
-					SchemaVersion:  2,
-					ScanID:         fmt.Sprintf("00000000-0000-4000-8000-%012d", id),
-					CalendarTime:   ts,
-					UnixTime:       1767225600,
-					Agent:          schema.Agent{Name: "sopdet", Version: "test", OS: "linux", Profile: "full"},
-					HostIdentifier: schema.HostIdentifier{DeviceID: "synthetic", DeviceIDSource: "instance"},
-					EntityErrors:   map[string]schema.EntityError{},
-					Decorators:     map[string]any{},
-				}
+				env := syntheticEnvelope(id)
 				entities := map[string]*schema.EntityCollection{
-					"software": schema.BuildEntity([]schema.Record{{"key": "example", "version": v}}, ts),
+					"software": schema.BuildEntity([]schema.Record{{"key": "example", "version": v}}, env.CalendarTime),
 				}
 				res, err := deliver(cfg, nil, env, entities)
 				if err != nil {

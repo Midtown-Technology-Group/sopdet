@@ -3,6 +3,7 @@ package state
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 
@@ -102,38 +103,59 @@ func (s *State) AsMaps() map[string]map[string]string {
 func BuildDelta(entities map[string]*schema.EntityCollection, prev map[string]map[string]string) map[string]*schema.EntityDelta {
 	out := make(map[string]*schema.EntityDelta, len(entities))
 	for name, coll := range entities {
-		old := prev[name]
-		cur := map[string]string{}
-		byKey := map[string]schema.Record{}
-		for _, rec := range coll.Records {
-			key, _ := rec["key"].(string)
-			fp, _ := rec["fingerprint"].(string)
-			cur[key] = fp
-			byKey[key] = rec
-		}
-		d := &schema.EntityDelta{
-			Count:   len(cur),
-			Added:   []schema.Record{},
-			Changed: []schema.Record{},
-			Removed: []schema.RemovedStub{},
-		}
-		for key, fp := range cur {
-			if _, ok := old[key]; !ok {
-				d.Added = append(d.Added, byKey[key])
-			} else if old[key] != fp {
-				d.Changed = append(d.Changed, byKey[key])
-			} else {
-				d.Unchanged++
-			}
-		}
-		for key, fp := range old {
-			if _, ok := cur[key]; !ok {
-				d.Removed = append(d.Removed, schema.RemovedStub{Key: key, PreviousFingerprint: fp})
-			}
-		}
-		out[name] = d
+		out[name] = collectionDelta(coll, prev[name])
 	}
 	return out
+}
+
+func collectionDelta(coll *schema.EntityCollection, old map[string]string) *schema.EntityDelta {
+	byKey := make(map[string]schema.Record, len(coll.Records))
+	for _, rec := range coll.Records {
+		key, _ := rec["key"].(string)
+		byKey[key] = rec
+	}
+	d := &schema.EntityDelta{
+		Count:      coll.Count,
+		Summarized: coll.Summarized,
+		Omitted:    coll.Omitted,
+		Added:      []schema.Record{},
+		Changed:    []schema.Record{},
+		Removed:    []schema.RemovedStub{},
+	}
+	for key, rec := range byKey {
+		fp, _ := rec["fingerprint"].(string)
+		if previous, ok := old[key]; !ok {
+			d.Added = append(d.Added, rec)
+		} else if previous != fp {
+			d.Changed = append(d.Changed, rec)
+		} else {
+			d.Unchanged++
+		}
+	}
+	// Only a complete collection can prove a previous key disappeared.
+	if coll.Summarized {
+		return d
+	}
+	for key, fp := range old {
+		if _, ok := byKey[key]; !ok {
+			d.Removed = append(d.Removed, schema.RemovedStub{Key: key, PreviousFingerprint: fp})
+		}
+	}
+	return d
+}
+
+// RetainOmitted completes the checkpoint for a confirmed delta. The receiver
+// keeps unreported entities and unseen keys within summarized collections.
+func (s *State) RetainOmitted(prev *State, entities map[string]*schema.EntityCollection) {
+	for name, old := range prev.BaselineFor(s.Target) {
+		if coll := entities[name]; coll != nil && !coll.Summarized {
+			continue
+		}
+		merged := make(map[string]string, len(old))
+		maps.Copy(merged, old)
+		maps.Copy(merged, s.Entities[name])
+		s.Entities[name] = merged
+	}
 }
 
 // Snapshot produces a State from built collections.

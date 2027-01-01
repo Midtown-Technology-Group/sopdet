@@ -197,6 +197,13 @@ Modes: `action=snapshot` (full), `action=delta` (added/changed/removed after a
 baseline), per-entity transport chunks (`chunk`), and `-MaxPayloadBytes` size
 budgeting with `summarized`/`omitted`.
 
+When the byte budget trims an entity in a Go delta, `count` still includes
+the omitted rows. Sopdet defers removals for that entity until it sees a
+complete collection. After confirmed delivery it remembers the changes sent
+and keeps the last confirmed fingerprints for unseen keys. A delta that
+leaves out an entire entity also preserves its baseline. Complete entities
+in the same delta still report removals normally.
+
 **Fingerprint parity:** Go uses `sha256-canonical-json/v1` and is *not*
 byte-identical to the PowerShell agent's canonicalization, so delta state is not
 shared across implementations — run the first Go scan as a fresh baseline.
