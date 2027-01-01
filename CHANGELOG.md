@@ -5,6 +5,14 @@ Keep a Changelog, and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- The Go agent and PowerShell package now follow queued inventory with a
+  current snapshot even when the endpoint and key are unchanged. Previously,
+  a change that reverted during an outage could replay and remain on the
+  receiver despite successful later scans. A failed repair no longer leaves
+  the old baseline available for another delta.
+
 ## [0.3.1] - 2026-12-31
 
 ### Security

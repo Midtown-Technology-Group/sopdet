@@ -50,8 +50,12 @@ nothing on the machine.
 
 - **Direct ingest**: set `endpoint` and `apiKey` in `inventory.config.json`.
   The collector gzips the envelope, splits it into chunks, POSTs each chunk
-  with retries and exponential backoff, and spools anything undelivered to
-  `%LOCALAPPDATA%\Sopdet\spool\` for the next run to drain.
+  with retries and exponential backoff, and spools transport failures to
+  `%LOCALAPPDATA%\Sopdet\spool\` for the next run to drain. When replaying
+  queued chunks, the collector retires the previous delta baseline and sends
+  a snapshot of the current inventory. A failed snapshot leaves the next run
+  in snapshot mode. Run scans sequentially using the same state path for
+  the device.
 - **File-drop**: leave `endpoint` empty and use `-DryRun -OutputPath <file>`.
   Nothing leaves the machine; return the file to your assessor. No key needed.
 

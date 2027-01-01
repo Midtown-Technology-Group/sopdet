@@ -69,57 +69,10 @@ func Run(ctx context.Context, cfg config.Config, agentVersion string, rep *progr
 
 	entities, entityErrs := collect.Run(ctx, config.Level(cfg.Profile), sess)
 
-	truncated := []string{}
-	summarized := enforceBudget(entities, cfg.MaxPayloadBytes, &truncated)
-	if summarized || len(truncated) > 0 {
-		rep.Emit(progress.Event{Kind: progress.KindBudget, Stage: "budget", Data: map[string]any{"truncated": truncated}})
-	}
-
-	action := schema.ActionSnapshot
-	var base *string
-	outEntities := toAny(entities)
-	statePath := cfg.StatePath
-	if statePath == "" {
-		statePath = filepath.Join(defaultStateDir(), "state.json")
-	}
-	posting := cfg.Endpoint != "" && !cfg.DryRun
-	target := state.LocalTarget
-	if posting {
-		target = ingest.Scope(cfg.Endpoint, cfg.APIKey)
-	}
-	var st *state.State
-	if cfg.Delta || posting {
-		loaded, err := state.Load(statePath)
-		if err != nil && cfg.Delta {
-			return Result{}, err
-		}
-		st = loaded
-	}
-	// Posting under another identity can change what the receiver holds,
-	// for example by replaying chunks spooled under this one, so the old
-	// baseline no longer describes it. Drop it before anything is sent: until
-	// a delivery here is confirmed, every target starts from a snapshot.
-	staleBaseline := posting && st != nil && st.Target != target
-	if cfg.Delta {
-		// A baseline recorded for another target (a different endpoint or
-		// credential, a dry run, or an older state file) says nothing about
-		// what this target holds, so send a full snapshot instead.
-		if prev := st.BaselineFor(target); prev != nil {
-			if st.ScanID != "" {
-				base = &st.ScanID
-			}
-			action = schema.ActionDelta
-			outEntities = deltaToAny(state.BuildDelta(entities, prev))
-		}
-	}
-
-	scanID := uuid.NewString()
 	now := time.Now().UTC()
 	env := &schema.Envelope{
 		SchemaVersion:  2,
-		ScanID:         scanID,
-		BaseScanID:     base,
-		Action:         action,
+		ScanID:         uuid.NewString(),
 		Partial:        cfg.Profile != "full",
 		HostIdentifier: identity,
 		CalendarTime:   now.Format("2006-01-02T15:04:05.0000000Z"),
@@ -136,9 +89,59 @@ func Run(ctx context.Context, cfg config.Config, agentVersion string, rep *progr
 			Profile:  cfg.Profile,
 			User:     currentUser(),
 		},
-		Truncated:    truncated,
 		EntityErrors: entityErrs,
-		Entities:     outEntities,
+	}
+	return deliver(cfg, rep, env, entities)
+}
+
+// deliver budgets and sends a collected scan, then checkpoints confirmed inventory.
+func deliver(cfg config.Config, rep *progress.Reporter, env *schema.Envelope, entities map[string]*schema.EntityCollection) (Result, error) {
+	truncated := []string{}
+	summarized := enforceBudget(entities, cfg.MaxPayloadBytes, &truncated)
+	if summarized || len(truncated) > 0 {
+		rep.Emit(progress.Event{Kind: progress.KindBudget, Stage: "budget", Data: map[string]any{"truncated": truncated}})
+	}
+
+	env.Truncated = truncated
+	env.Action = schema.ActionSnapshot
+	env.BaseScanID = nil
+	env.Entities = toAny(entities)
+	statePath := cfg.StatePath
+	if statePath == "" {
+		statePath = filepath.Join(defaultStateDir(), "state.json")
+	}
+	posting := cfg.Endpoint != "" && !cfg.DryRun
+	target := state.LocalTarget
+	spoolDir := filepath.Join(defaultStateDir(), "spool")
+	var pending bool
+	if posting {
+		target = ingest.Scope(cfg.Endpoint, cfg.APIKey)
+		var err error
+		pending, err = ingest.HasPending(spoolDir, cfg.Endpoint, cfg.APIKey)
+		if err != nil {
+			return Result{}, fmt.Errorf("inspect inventory spool: %w", err)
+		}
+	}
+	var st *state.State
+	if cfg.Delta || posting {
+		loaded, err := state.Load(statePath)
+		if err != nil && (cfg.Delta || pending) {
+			return Result{}, err
+		}
+		st = loaded
+	}
+	// Even on the same target, replay can change a record that has since
+	// reverted to its baseline value. A delta would omit the correction.
+	// Retire the baseline before replay in case the snapshot fails afterward.
+	staleBaseline := posting && st != nil && (st.Target != target || pending)
+	if cfg.Delta && !staleBaseline {
+		if prev := st.BaselineFor(target); prev != nil {
+			if st.ScanID != "" {
+				env.BaseScanID = &st.ScanID
+			}
+			env.Action = schema.ActionDelta
+			env.Entities = deltaToAny(state.BuildDelta(entities, prev))
+		}
 	}
 
 	if cfg.OutputPath != "" {
@@ -156,18 +159,19 @@ func Run(ctx context.Context, cfg config.Config, agentVersion string, rep *progr
 	if posting {
 		if staleBaseline {
 			if err := state.Remove(statePath); err != nil {
-				return res, fmt.Errorf("clear delta baseline for another target: %w", err)
+				return res, fmt.Errorf("clear stale delta baseline: %w", err)
 			}
 		}
 		ir, err := ingest.Send(env, ingest.Options{
-			Endpoint:   cfg.Endpoint,
-			APIKey:     cfg.APIKey,
-			Compress:   cfg.Compress,
-			ChunkBytes: cfg.ChunkBytes,
-			MaxRetries: cfg.MaxRetries,
-			Proxy:      cfg.Proxy,
-			SpoolDir:   filepath.Join(defaultStateDir(), "spool"),
-			ScanID:     scanID,
+			Endpoint:      cfg.Endpoint,
+			APIKey:        cfg.APIKey,
+			Compress:      cfg.Compress,
+			ChunkBytes:    cfg.ChunkBytes,
+			MaxRetries:    cfg.MaxRetries,
+			Proxy:         cfg.Proxy,
+			SpoolDir:      spoolDir,
+			ScanID:        env.ScanID,
+			ReplayPending: pending,
 		})
 		if err != nil {
 			rep.Emit(progress.Event{Kind: progress.KindError, Stage: "deliver", Message: err.Error()})
@@ -190,7 +194,7 @@ func Run(ctx context.Context, cfg config.Config, agentVersion string, rep *progr
 	deliverMsg := ""
 	if len(res.Unconfirmed) > 0 {
 		deliverMsg = fmt.Sprintf(
-			"endpoint did not confirm %d chunk(s); delta baseline kept, next scan resends: %s",
+			"endpoint did not confirm %d chunk(s); delta baseline not advanced, next scan resends: %s",
 			len(res.Unconfirmed), strings.Join(res.Unconfirmed, "; "),
 		)
 	}
@@ -209,7 +213,7 @@ func Run(ctx context.Context, cfg config.Config, agentVersion string, rep *progr
 	})
 
 	if res.Delivered && !summarized {
-		snap := state.Snapshot(scanID, env.CalendarTime, env.Agent.Version, schema.FingerprintAlgo, target, entities)
+		snap := state.Snapshot(env.ScanID, env.CalendarTime, env.Agent.Version, schema.FingerprintAlgo, target, entities)
 		if err := state.Save(statePath, snap); err != nil {
 			return res, err
 		}
@@ -222,10 +226,10 @@ func Run(ctx context.Context, cfg config.Config, agentVersion string, rep *progr
 		Index: len(entities),
 		Total: len(entities),
 		Data: map[string]any{
-			"scan_id":       scanID,
-			"action":        action,
+			"scan_id":       env.ScanID,
+			"action":        env.Action,
 			"entities":      len(entities),
-			"entity_errors": len(entityErrs),
+			"entity_errors": len(env.EntityErrors),
 			"delivered":     res.Delivered,
 			"chunks":        res.Chunks,
 			"spooled":       res.Spooled,

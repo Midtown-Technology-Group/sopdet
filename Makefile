@@ -4,7 +4,7 @@ LDFLAGS := -s -w -X main.Version=$(VERSION)
 DIST    := dist
 
 .PHONY: build cross test vet fmt clean sign-public sign-private publish-public publish-private \
-        check fmt-check schema-check analyzer compat-check equivalence-check signing-test
+        check fmt-check schema-check analyzer compat-check equivalence-check signing-test replay-test
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(BINARY) ./cmd/$(BINARY)
@@ -58,7 +58,12 @@ signing-test:
 		pwsh -NoProfile -File scripts/test-sign-artifacts.ps1; \
 	else echo "pwsh not found; skipping signing tests"; fi
 
-check: fmt-check vet test schema-check analyzer compat-check equivalence-check signing-test
+replay-test:
+	@if command -v pwsh >/dev/null 2>&1; then \
+		pwsh -NoProfile -File scripts/test-inventory-replay.ps1; \
+	else echo "pwsh not found; skipping PowerShell replay tests"; fi
+
+check: fmt-check vet test schema-check analyzer compat-check equivalence-check signing-test replay-test
 	@echo "verification gate passed"
 
 # Windows-only: collects with both implementations back-to-back and fails on

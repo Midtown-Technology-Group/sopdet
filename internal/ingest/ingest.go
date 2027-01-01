@@ -33,6 +33,9 @@ type Options struct {
 	Proxy      string
 	SpoolDir   string
 	ScanID     string
+	// ReplayPending permits draining the spool after the caller has
+	// checked the state and retired any baseline before this snapshot.
+	ReplayPending bool
 
 	HTTPClient *http.Client
 	Sleep      func(time.Duration)
@@ -214,7 +217,35 @@ func scopedSpoolDir(base, endpoint, apiKey string) string {
 	return filepath.Join(base, Scope(endpoint, apiKey))
 }
 
-// Send delivers an envelope, draining any previously spooled chunks first.
+// HasPending reports whether Send would replay inventory for this target
+// before posting the current scan. A replay can invalidate a prepared delta.
+func HasPending(base, endpoint, apiKey string) (bool, error) {
+	files, err := spoolFiles(scopedSpoolDir(base, endpoint, apiKey))
+	return len(files) != 0, err
+}
+
+func spoolFiles(dir string) ([]string, error) {
+	if dir == "" {
+		return nil, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, e := range entries {
+		if !e.IsDir() && filepath.Ext(e.Name()) == ".json" {
+			files = append(files, e.Name())
+		}
+	}
+	return files, nil
+}
+
+// Send delivers an envelope, draining previously spooled chunks only for
+// a snapshot whose caller has prepared for replay.
 func Send(env *schema.Envelope, opts Options) (Result, error) {
 	res := Result{}
 	if err := validateEndpoint(opts.Endpoint); err != nil {
@@ -272,7 +303,16 @@ func Send(env *schema.Envelope, opts Options) (Result, error) {
 	}
 	failed := false
 
-	drained, unconfirmed := opts.drain(client)
+	files, err := spoolFiles(opts.SpoolDir)
+	if err != nil {
+		return res, err
+	}
+	// Even a snapshot may still have a usable baseline if the spool was
+	// empty during planning. Leave late files queued for the next run.
+	if len(files) > 0 && (!opts.ReplayPending || env.Action != schema.ActionSnapshot) {
+		return res, fmt.Errorf("pending inventory requires a snapshot prepared for replay")
+	}
+	drained, unconfirmed := opts.drain(client, files)
 	res.Unconfirmed = append(res.Unconfirmed, unconfirmed...)
 	if !drained {
 		failed = true
@@ -313,31 +353,23 @@ func Send(env *schema.Envelope, opts Options) (Result, error) {
 			failed = true
 		}
 	}
-	res.Delivered = !failed
-	if p, err := opts.pending(); err == nil {
-		res.Spooled = p
+	files, err = spoolFiles(opts.SpoolDir)
+	if err != nil {
+		return res, err
 	}
+	res.Spooled = len(files)
+	res.Delivered = !failed && res.Spooled == 0
 	return res, nil
 }
 
 // drain replays spooled chunks. A replay the endpoint answers without
 // confirming success is removed rather than replayed again: its scan never
 // advanced the delta baseline, so later scans resend those changes.
-func (o *Options) drain(client *http.Client) (bool, []string) {
-	if o.SpoolDir == "" {
-		return true, nil
-	}
-	entries, err := os.ReadDir(o.SpoolDir)
-	if err != nil {
-		return true, nil
-	}
+func (o *Options) drain(client *http.Client, files []string) (bool, []string) {
 	ok := true
 	var unconfirmed []string
-	for _, e := range entries {
-		if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
-			continue
-		}
-		p := filepath.Join(o.SpoolDir, e.Name())
+	for _, name := range files {
+		p := filepath.Join(o.SpoolDir, name)
 		data, err := os.ReadFile(p)
 		if err != nil {
 			ok = false
@@ -348,7 +380,7 @@ func (o *Options) drain(client *http.Client) (bool, []string) {
 			_ = os.Remove(p)
 		case postUnconfirmed:
 			_ = os.Remove(p)
-			unconfirmed = append(unconfirmed, fmt.Sprintf("spooled %s: %s", e.Name(), reason))
+			unconfirmed = append(unconfirmed, fmt.Sprintf("spooled %s: %s", name, reason))
 			ok = false
 		default:
 			ok = false
@@ -406,21 +438,4 @@ func (o *Options) spool(index int, payload []byte) error {
 	}
 	name := fmt.Sprintf("%s-%d.json", o.ScanID, index)
 	return os.WriteFile(filepath.Join(o.SpoolDir, name), payload, 0o600)
-}
-
-func (o *Options) pending() (int, error) {
-	if o.SpoolDir == "" {
-		return 0, nil
-	}
-	entries, err := os.ReadDir(o.SpoolDir)
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, e := range entries {
-		if !e.IsDir() && filepath.Ext(e.Name()) == ".json" {
-			n++
-		}
-	}
-	return n, nil
 }
