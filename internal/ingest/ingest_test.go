@@ -334,6 +334,7 @@ func TestSpooledChunkAnsweredWithoutSuccessIsDroppedNotReplayed(t *testing.T) {
 	}
 
 	phase.Store(1)
+	opts.ReplayPending = true
 	res, err = Send(env, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -346,6 +347,7 @@ func TestSpooledChunkAnsweredWithoutSuccessIsDroppedNotReplayed(t *testing.T) {
 	}
 
 	phase.Store(2)
+	opts.ReplayPending = false
 	posts.Store(0)
 	res, err = Send(env, opts)
 	if err != nil || !res.Delivered || res.Spooled != 0 || len(res.Unconfirmed) != 0 {
@@ -376,7 +378,7 @@ func TestScopeIsExactAndNamesTheSpool(t *testing.T) {
 	}
 }
 
-func TestSendRefusesDeltaWhenReplayAppearsAfterPlanning(t *testing.T) {
+func TestSendRefusesLateReplay(t *testing.T) {
 	srv, _, calls := recorder(t, 1, http.StatusOK)
 	env := testEnvelope()
 	opts := Options{Endpoint: srv.URL, ScanID: env.ScanID, SpoolDir: t.TempDir(), MaxRetries: 1}
@@ -400,5 +402,37 @@ func TestSendRefusesDeltaWhenReplayAppearsAfterPlanning(t *testing.T) {
 	}
 	if pending, err := HasPending(opts.SpoolDir, opts.Endpoint, ""); err != nil || !pending {
 		t.Fatalf("queue not retained: pending=%t err=%v", pending, err)
+	}
+	// A non-delta run may also have left a valid baseline in place.
+	// Replaying now would make it unsafe if the current snapshot failed.
+	env = testEnvelope()
+	env.ScanID = opts.ScanID
+	if res, err := Send(env, opts); err == nil || res.Delivered || *calls != 1 {
+		t.Fatalf("replayed before retiring the baseline: %+v, %v, calls=%d", res, err, *calls)
+	}
+	if pending, err := HasPending(opts.SpoolDir, opts.Endpoint, ""); err != nil || !pending {
+		t.Fatalf("late snapshot lost the queue: pending=%t err=%v", pending, err)
+	}
+}
+
+func TestSendDoesNotConfirmWithNewPendingChunk(t *testing.T) {
+	spool := t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The sender already enumerated the queue. A new file must stay
+		// queued and prevent the caller from advancing the baseline.
+		dir := scopedSpoolDir(spool, "http://"+r.Host, "")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Error(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "late.json"), []byte("{}"), 0o600); err != nil {
+			t.Error(err)
+		}
+		_, _ = io.WriteString(w, successReply)
+	}))
+	t.Cleanup(srv.Close)
+	env := testEnvelope()
+	res, err := Send(env, Options{Endpoint: srv.URL, ScanID: env.ScanID, SpoolDir: spool, MaxRetries: 1})
+	if err != nil || res.Delivered || res.Spooled != 1 {
+		t.Fatalf("expected one pending chunk after post: %+v, %v", res, err)
 	}
 }

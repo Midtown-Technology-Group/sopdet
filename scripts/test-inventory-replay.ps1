@@ -21,6 +21,11 @@ function Invoke-IngestPost {
     $script:Posts += ($wire.payload | ConvertFrom-Json)
     if ($script:Posts.Count -eq 2) { throw 'Synthetic outage' }
     if ($script:Posts.Count -eq 4) { return [pscustomobject]@{ status = 'Failed' } }
+    if ($script:Posts.Count -eq 7) {
+        # This file arrives after Send-Ingest has already listed the queue.
+        $scope = Get-SpoolScope $script:Endpoint ''
+        Write-Utf8 -Path (Join-Path $root "Sopdet\spool\$scope\late.json") -Text $args[2]
+    }
     return [pscustomobject]@{ status = 'Success' }
 }
 
@@ -64,13 +69,15 @@ try {
     $script:StatePath = $savedPath
     $script:Delta = $true
 
-    # The spool could also appear between planning the delta and sending it.
-    $blocked = $false
-    try {
-        Send-Ingest -Header @{ action = 'delta' } -Entities $script:Entities -Url $script:Endpoint `
-            -SpoolDir (Join-Path $root 'Sopdet\spool') -MaxRetries 1 -ChunkBytes $script:ChunkBytes | Out-Null
-    } catch { $blocked = $_.Exception.Message -eq 'Cannot send a prepared delta with pending inventory.' }
-    if (-not $blocked -or $script:Posts.Count -ne 2) { throw 'Sent a prepared delta across a replay' }
+    # Both actions can leave the old baseline in place if the spool appears after planning.
+    foreach ($action in 'delta', 'snapshot') {
+        $blocked = $false
+        try {
+            Send-Ingest -Header @{ action = $action } -Entities $script:Entities -Url $script:Endpoint `
+                -SpoolDir (Join-Path $root 'Sopdet\spool') -MaxRetries 1 -ChunkBytes $script:ChunkBytes | Out-Null
+        } catch { $blocked = $_.Exception.Message -eq 'Pending inventory requires a snapshot prepared for replay.' }
+        if (-not $blocked -or $script:Posts.Count -ne 2) { throw "Unplanned replay before $action" }
+    }
 
     $failed = Invoke-TestScan 'A'
     if ($failed.posted -or $failed.spooled -or $failed.unconfirmed.Count -ne 1 -or (Test-Path -LiteralPath $savedPath)) {
@@ -89,7 +96,11 @@ try {
         $script:Posts[5].base_scan_id -ne $repair.scan_id) {
         throw 'Replay or repair sent the wrong inventory or baseline'
     }
-    Write-Output 'PowerShell same-target replay and failed snapshot recovery passed'
+    $late = Invoke-TestScan 'A'
+    if ($late.posted -or $late.spooled -ne 1 -or (Read-JsonFile $savedPath $true).scan_id -ne $next.scan_id) {
+        throw 'A late arrival allowed the baseline to advance'
+    }
+    Write-Output 'PowerShell same-target replay, failed snapshot recovery and late arrivals passed'
 } finally {
     $env:LOCALAPPDATA = $previous
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Force -Recurse }

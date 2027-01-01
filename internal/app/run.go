@@ -163,14 +163,15 @@ func deliver(cfg config.Config, rep *progress.Reporter, env *schema.Envelope, en
 			}
 		}
 		ir, err := ingest.Send(env, ingest.Options{
-			Endpoint:   cfg.Endpoint,
-			APIKey:     cfg.APIKey,
-			Compress:   cfg.Compress,
-			ChunkBytes: cfg.ChunkBytes,
-			MaxRetries: cfg.MaxRetries,
-			Proxy:      cfg.Proxy,
-			SpoolDir:   spoolDir,
-			ScanID:     env.ScanID,
+			Endpoint:      cfg.Endpoint,
+			APIKey:        cfg.APIKey,
+			Compress:      cfg.Compress,
+			ChunkBytes:    cfg.ChunkBytes,
+			MaxRetries:    cfg.MaxRetries,
+			Proxy:         cfg.Proxy,
+			SpoolDir:      spoolDir,
+			ScanID:        env.ScanID,
+			ReplayPending: pending,
 		})
 		if err != nil {
 			rep.Emit(progress.Event{Kind: progress.KindError, Stage: "deliver", Message: err.Error()})

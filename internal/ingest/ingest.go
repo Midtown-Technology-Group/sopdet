@@ -33,6 +33,9 @@ type Options struct {
 	Proxy      string
 	SpoolDir   string
 	ScanID     string
+	// ReplayPending permits draining the spool after the caller has
+	// checked the state and retired any baseline before this snapshot.
+	ReplayPending bool
 
 	HTTPClient *http.Client
 	Sleep      func(time.Duration)
@@ -241,7 +244,8 @@ func spoolFiles(dir string) ([]string, error) {
 	return files, nil
 }
 
-// Send delivers an envelope, draining any previously spooled chunks first.
+// Send delivers an envelope, draining previously spooled chunks only for
+// a snapshot whose caller has prepared for replay.
 func Send(env *schema.Envelope, opts Options) (Result, error) {
 	res := Result{}
 	if err := validateEndpoint(opts.Endpoint); err != nil {
@@ -303,10 +307,10 @@ func Send(env *schema.Envelope, opts Options) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	// A file may have appeared since the caller chose the scan action.
-	// Leave it queued for a run that can follow replay with a snapshot.
-	if len(files) > 0 && env.Action == schema.ActionDelta {
-		return res, fmt.Errorf("cannot send a prepared delta with pending inventory")
+	// Even a snapshot may still have a usable baseline if the spool was
+	// empty during planning. Leave late files queued for the next run.
+	if len(files) > 0 && (!opts.ReplayPending || env.Action != schema.ActionSnapshot) {
+		return res, fmt.Errorf("pending inventory requires a snapshot prepared for replay")
 	}
 	drained, unconfirmed := opts.drain(client, files)
 	res.Unconfirmed = append(res.Unconfirmed, unconfirmed...)

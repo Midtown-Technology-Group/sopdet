@@ -418,14 +418,15 @@ function Get-SpoolFile([string]$Directory) {
     }
 }
 
-function Send-Ingest($Header, $Entities, [string]$Url, [string]$ApiKey, [bool]$UseCompress, [int]$ChunkBytes, [int]$MaxRetries, [string]$Proxy, [string]$SpoolDir, [string]$ScanId) {
+function Send-Ingest($Header, $Entities, [string]$Url, [string]$ApiKey, [bool]$UseCompress, [int]$ChunkBytes, [int]$MaxRetries, [string]$Proxy, [string]$SpoolDir, [string]$ScanId, [bool]$ReplayPending) {
     Assert-IngestEndpoint $Url
     $SpoolDir = Join-Path $SpoolDir (Get-SpoolScope $Url $ApiKey)
     $delivered = $true
     $unconfirmed = New-Object System.Collections.Generic.List[string]
     $files = @(Get-SpoolFile $SpoolDir)
-    if ($files.Count -gt 0 -and $Header.action -eq 'delta') {
-        throw 'Cannot send a prepared delta with pending inventory.'
+    # Even a snapshot can still have a usable baseline if the spool was empty during planning.
+    if ($files.Count -gt 0 -and (-not $ReplayPending -or $Header.action -ne 'snapshot')) {
+        throw 'Pending inventory requires a snapshot prepared for replay.'
     }
     foreach ($f in $files) {
         $answered = $false
@@ -488,7 +489,7 @@ function Send-Ingest($Header, $Entities, [string]$Url, [string]$ApiKey, [bool]$U
             catch { Start-Sleep -Milliseconds ([int]([math]::Pow(2, $a) * 500 + (Get-Random -Maximum 500))) }
         }
         # A 2xx answer is final: the workflow may have run, so never retry or
-        # spool it. Unconfirmed chunks keep the delta baseline unchanged.
+        # spool it. Unconfirmed chunks never advance the delta baseline.
         if ($answered -and $reason) {
             $delivered = $false
             $unconfirmed.Add("chunk ${i}: $reason")
@@ -2150,7 +2151,7 @@ if (-not $posting) {
     $delivered = $true
 } else {
     if ($staleBaseline) { Remove-Item -LiteralPath $statePath -Force -ErrorAction Stop }
-    $ingestResult = Send-Ingest $header $script:OutEntities $Endpoint $ApiKey $Compress.IsPresent $ChunkBytes $MaxRetries $Proxy $spoolDir $envelope.scan_id
+    $ingestResult = Send-Ingest $header $script:OutEntities $Endpoint $ApiKey $Compress.IsPresent $ChunkBytes $MaxRetries $Proxy $spoolDir $envelope.scan_id $pendingReplay
     $delivered = [bool]$ingestResult.delivered
     [ordered]@{
         posted    = $delivered
